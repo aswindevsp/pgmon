@@ -25,7 +25,40 @@ func replicationFixture() shared.Context {
 	retained := int64(8192)
 	ctx.Data.Sql.ReplicationSlots = []monitor.ReplicationSlotStatus{{SlotName: "orders_db_2", SlotType: "physical", Active: true, RetainedBytes: &retained}}
 	ctx.Data.ReplicationLagHistory = map[string][]float64{"orders-db-2": {1024, 512, 256}}
+	for _, name := range []string{"orders-db-1", "orders-db-2"} {
+		var p monitor.PodResource
+		p.Metadata.Name = name
+		ctx.Data.Pods = append(ctx.Data.Pods, p)
+	}
 	return ctx
+}
+
+func TestReplicationDashboardListsEachInstanceBacklog(t *testing.T) {
+	ctx := replicationFixture()
+	retained := int64(19 << 30)
+	var extra monitor.PodResource
+	extra.Metadata.Name = "orders-db-3"
+	ctx.Data.Pods = append(ctx.Data.Pods, extra)
+	ctx.Data.Sql.ReplicationSlots = append(ctx.Data.Sql.ReplicationSlots, monitor.ReplicationSlotStatus{
+		SlotName: "_cnpg_orders_db_3", Active: false, RetainedBytes: &retained,
+	})
+	ctx.Data.ReplayProgress = map[string]monitor.WALReplayProgress{
+		"orders-db-3": {
+			Pod: "orders-db-3", State: "in archive recovery", Timeline: 3,
+			Position: 0x100, Live: 0x100,
+		},
+	}
+	view := ansi.Strip(Render(ctx, 140))
+	for _, want := range []string{
+		"Each instance",
+		"orders-db-1", "PRIMARY", "writing WAL", "current",
+		"orders-db-2", "REPLICA", "streaming", "512.0 B behind",
+		"orders-db-3", "timeline diverged", "3 vs 4", "cannot follow", "19.0 GiB",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("instance panel missing %q:\n%s", want, view)
+		}
+	}
 }
 
 func TestWALBacklogRejectsUnknownAndOutOfOrderLSN(t *testing.T) {
@@ -81,7 +114,7 @@ func TestReplicationDashboardShowsArchiveReplay(t *testing.T) {
 		},
 	}
 	view := ansi.Strip(Render(ctx, 140))
-	for _, want := range []string{"Replica WAL catch-up", "orders-db-3", "at 0/00080000", "~512.0 KiB to consistency", "55.3 MiB/s", "ETA ≈<1s", "1 restarts", "control file", "~33.3%"} {
+	for _, want := range []string{"Replica applying WAL from backup", "orders-db-3", "position 0/00080000", "~512.0 KiB to consistency", "55.3 MiB/s", "ETA ≈<1s", "restarted once", "~33.3%"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("dashboard missing %q:\n%s", want, view)
 		}
@@ -97,9 +130,14 @@ func TestReplicationDashboardShowsArchiveReplay(t *testing.T) {
 		t.Fatal("missing in-progress replay meter with percentage")
 	}
 	footnote := strings.Join(replayProgressLines(ctx, 140), "\n")
-	for _, want := range []string{"control file every display tick", "minimum recovery point", "first consistent state", "backup end", "20 minutes"} {
+	for _, want := range []string{"applying saved WAL", "until it can connect to the primary", "last refresh"} {
 		if !strings.Contains(footnote, want) {
 			t.Errorf("footnote missing %q:\n%s", want, footnote)
+		}
+	}
+	for _, ban := range []string{"control file", "display tick", "20 minutes", "minimum recovery"} {
+		if strings.Contains(footnote, ban) {
+			t.Errorf("footnote still has jargon %q:\n%s", ban, footnote)
 		}
 	}
 	bar := false
@@ -114,7 +152,7 @@ func TestReplicationDashboardShowsArchiveReplay(t *testing.T) {
 	// The fixed manifest target is usable even when the primary's SQL is stale.
 	ctx.SQLLive = false
 	view = ansi.Strip(Render(ctx, 140))
-	for _, want := range []string{"Replica WAL catch-up", "orders-db-3", "~512.0 KiB to consistency"} {
+	for _, want := range []string{"Replica applying WAL from backup", "orders-db-3", "~512.0 KiB to consistency"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("stale dashboard missing %q:\n%s", want, view)
 		}
@@ -125,8 +163,11 @@ func TestReplicationDashboardShowsArchiveReplay(t *testing.T) {
 		Pod: "orders-db-3", Timeline: 5, Position: 512 << 10, Target: 1024 << 10, HasRate: true,
 	}
 	view = ansi.Strip(Render(ctx, 140))
-	if !strings.Contains(view, "replaying WAL from archive") || strings.Contains(view, "512.0 KiB to consistency") {
+	if !strings.Contains(view, "cannot follow the primary") || strings.Contains(view, "512.0 KiB to consistency") {
 		t.Fatalf("timeline mismatch should hide the consistency estimate:\n%s", view)
+	}
+	if !strings.Contains(view, "older history") || strings.Contains(view, "20 minutes") {
+		t.Fatalf("diverged replica should explain the split, not sampling internals:\n%s", view)
 	}
 	// Once the primary is ahead of the backup end, the bar tracks catch-up to it.
 	ctx.Data.Sql.CurrentWALLSN = "0/00200000"
@@ -164,7 +205,7 @@ func TestReplicationDashboardShowsArchiveReplay(t *testing.T) {
 		RateBytesPerSec: 55.3 * 1024 * 1024, HasRate: true,
 	}
 	view = ansi.Strip(Render(ctx, 140))
-	if !strings.Contains(view, "no WAL restored for") {
+	if !strings.Contains(view, "no progress for") {
 		t.Fatalf("idle live cursor should be visible in the panel:\n%s", view)
 	}
 }

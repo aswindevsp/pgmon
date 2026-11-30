@@ -337,14 +337,36 @@ func walReplayRemaining(ctx Context, p monitor.WALReplayProgress) (int64, bool, 
 	return behind, true, "~" + BytesHumanU(uint64(behind)) + " to consistency"
 }
 
+func walReplayTimelineMismatch(ctx Context, p monitor.WALReplayProgress) bool {
+	return p.Timeline > 0 && ctx.Data.Sql.TimelineID > 0 && p.Timeline != ctx.Data.Sql.TimelineID
+}
+
+func walReplayDivergedLabel(ctx Context, p monitor.WALReplayProgress) string {
+	return fmt.Sprintf("on timeline %d; the cluster is on %d", p.Timeline, ctx.Data.Sql.TimelineID)
+}
+
+func restartTimes(n int32) string {
+	switch {
+	case n <= 0:
+		return ""
+	case n == 1:
+		return "restarted once"
+	default:
+		return fmt.Sprintf("restarted %d times", n)
+	}
+}
+
 // WALReplayCompact is the one-line archive replay state for topology links.
 func WALReplayCompact(ctx Context, p monitor.WALReplayProgress) string {
+	if walReplayTimelineMismatch(ctx, p) {
+		return walReplayDivergedLabel(ctx, p) + " · cannot follow"
+	}
 	parts := []string{"catching up"}
 	behind, ok, label := walReplayRemaining(ctx, p)
 	if ok {
 		parts = append(parts, label)
 	} else {
-		parts = append(parts, "replaying WAL from archive")
+		parts = append(parts, "applying WAL from backup")
 	}
 	if eta := WALReplayETA(p, behind); eta != "" {
 		parts = append(parts, eta)
@@ -357,9 +379,19 @@ func WALReplayCompact(ctx Context, p monitor.WALReplayProgress) string {
 // WALReplaySummary is the detailed archive replay state for pod details and
 // the replication dashboard.
 func WALReplaySummary(ctx Context, p monitor.WALReplayProgress) string {
-	parts := []string{"replaying WAL from archive"}
+	if walReplayTimelineMismatch(ctx, p) {
+		parts := []string{walReplayDivergedLabel(ctx, p), "cannot apply the primary's WAL"}
+		if position := WALReplayLivePosition(p); position > 0 {
+			parts = append(parts, "last position "+LSNHex(position))
+		}
+		if label := restartTimes(p.Restarts); label != "" {
+			parts = append(parts, label)
+		}
+		return strings.Join(parts, " · ")
+	}
+	parts := []string{"applying WAL from backup"}
 	if position := WALReplayLivePosition(p); position > 0 {
-		parts = append(parts, "at "+LSNHex(position))
+		parts = append(parts, "position "+LSNHex(position))
 	}
 	behind, ok, label := walReplayRemaining(ctx, p)
 	if ok {
@@ -372,12 +404,102 @@ func WALReplaySummary(ctx Context, p monitor.WALReplayProgress) string {
 		parts = append(parts, eta)
 	}
 	if idle, ok := WALReplayIdle(ctx, p); ok {
-		parts = append(parts, "no WAL restored for "+DurationETA(idle))
+		parts = append(parts, "no progress for "+DurationETA(idle))
 	}
-	if p.Restarts > 0 {
-		parts = append(parts, fmt.Sprintf("%d restarts", p.Restarts))
+	if label := restartTimes(p.Restarts); label != "" {
+		parts = append(parts, label)
 	}
 	return strings.Join(parts, " · ")
+}
+
+// PodWALCompact is the one-line activity and backlog for instance cards.
+func PodWALCompact(w monitor.PodWAL) string {
+	switch w.Activity {
+	case monitor.PodWALWriting:
+		if w.LSN != "" {
+			return "writing WAL · " + w.LSN
+		}
+		return "writing WAL"
+	case monitor.PodWALStreaming:
+		parts := []string{ValueOr(w.State, "streaming")}
+		if lag := ReplayLagFromInterval(w.ReplayLag); lag != "—" {
+			parts = append(parts, lag)
+		}
+		parts = append(parts, podWALBehind(w))
+		return strings.Join(parts, " · ")
+	case monitor.PodWALArchive:
+		return "archive recovery · " + podWALBehind(w)
+	case monitor.PodWALJoining:
+		return "joining"
+	case monitor.PodWALDiverged:
+		return podWALTimeline(w) + " · diverged"
+	case monitor.PodWALNoSender:
+		return "! No matching WAL sender"
+	default:
+		return "? Replication unavailable"
+	}
+}
+
+// PodWALLine is the full per-instance row for the Replication tab.
+func PodWALLine(w monitor.PodWAL) string {
+	role := "REPLICA"
+	if w.Primary {
+		role = "PRIMARY"
+	}
+	parts := []string{role, w.Activity}
+	if w.SyncState != "" && w.Activity == monitor.PodWALStreaming {
+		parts = []string{role, w.Activity + " " + w.SyncState}
+	}
+	if t := podWALTimeline(w); t != "" {
+		parts = append(parts, t)
+	}
+	if w.LSN != "" {
+		parts = append(parts, w.LSN)
+	}
+	parts = append(parts, podWALBehind(w))
+	if w.Diverged && w.SlotRetained != nil && *w.SlotRetained >= 0 {
+		parts = append(parts, "slot holds "+BytesHuman(*w.SlotRetained))
+	}
+	return strings.Join(parts, "  ·  ")
+}
+
+func podWALTimeline(w monitor.PodWAL) string {
+	if w.Timeline > 0 && w.ClusterTimeline > 0 && w.Timeline != w.ClusterTimeline {
+		return fmt.Sprintf("timeline %d vs %d", w.Timeline, w.ClusterTimeline)
+	}
+	if w.Timeline > 0 {
+		return fmt.Sprintf("timeline %d", w.Timeline)
+	}
+	if w.ClusterTimeline > 0 && w.Primary {
+		return fmt.Sprintf("timeline %d", w.ClusterTimeline)
+	}
+	return ""
+}
+
+func podWALBehind(w monitor.PodWAL) string {
+	return PodWALBehind(w)
+}
+
+// PodWALBehind is the catch-up or divergence backlog label.
+func PodWALBehind(w monitor.PodWAL) string {
+	if w.Primary {
+		return "current"
+	}
+	if w.Diverged {
+		return "cannot follow"
+	}
+	if w.BehindBytes != nil && *w.BehindBytes >= 0 {
+		return BytesHuman(*w.BehindBytes) + " behind"
+	}
+	return "backlog unavailable"
+}
+
+// ReplayLagFromInterval renders a PostgreSQL interval, or an em dash.
+func ReplayLagFromInterval(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return IntervalShort(s)
 }
 
 // Spark renders a sparkline for a numeric series.

@@ -308,23 +308,26 @@ func secondsLabel(s float64) string {
 	return shared.Duration(time.Duration(s * float64(time.Second)))
 }
 
-// worstLag reports the replica with the largest byte backlog and its replay lag.
+// worstLag reports the replica with the largest followable WAL backlog.
 func worstLag(ctx shared.Context) string {
-	reps := ctx.Data.Sql.Replication
-	if len(reps) == 0 {
-		return "—"
-	}
-	chosen := &reps[0]
-	for i := range reps {
-		if reps[i].LagBytes != nil && (chosen.LagBytes == nil || *reps[i].LagBytes > *chosen.LagBytes) {
-			chosen = &reps[i]
+	var chosen *monitor.PodWAL
+	for _, w := range monitor.PodWALStatuses(ctx.Data, ctx.SQLLive) {
+		if w.Primary || w.Diverged || w.BehindBytes == nil {
+			continue
+		}
+		if chosen == nil || *w.BehindBytes > *chosen.BehindBytes {
+			row := w
+			chosen = &row
 		}
 	}
-	bytes := "—"
-	if chosen.LagBytes != nil {
-		bytes = shared.BytesHuman(*chosen.LagBytes)
+	if chosen == nil {
+		return "—"
 	}
-	return shared.ReplayLag(chosen) + " · " + bytes
+	bytes := shared.BytesHuman(*chosen.BehindBytes)
+	if lag := shared.ReplayLagFromInterval(chosen.ReplayLag); lag != "—" {
+		return lag + " · " + bytes
+	}
+	return bytes
 }
 
 // attentionLines ranks exceptions, worst first, and shows nothing when the
@@ -348,12 +351,24 @@ func attentionLines(ctx shared.Context) []string {
 		}
 	}
 	if ctx.SQLLive {
-		for _, r := range ctx.Data.Sql.Replication {
+		for _, w := range monitor.PodWALStatuses(ctx.Data, ctx.SQLLive) {
 			switch {
-			case r.State != "" && r.State != "streaming":
-				lines = append(lines, shared.Amber.Render("▲ "+r.ApplicationName+" "+r.State))
-			case r.LagBytes != nil && *r.LagBytes > 1024*1024:
-				lines = append(lines, shared.Amber.Render("▲ "+r.ApplicationName+" replay backlog "+shared.BytesHuman(*r.LagBytes)))
+			case w.Primary:
+				continue
+			case w.Diverged:
+				lines = append(lines, shared.Red.Render("▲ "+w.Name+" timeline diverged "+fmt.Sprintf("%d vs %d", w.Timeline, w.ClusterTimeline)))
+			case w.Activity == monitor.PodWALNoSender:
+				lines = append(lines, shared.Amber.Render("▲ "+w.Name+" no WAL sender"))
+			case w.Activity == monitor.PodWALArchive:
+				behind := "archive recovery"
+				if w.BehindBytes != nil {
+					behind = "archive recovery " + shared.BytesHuman(*w.BehindBytes) + " behind"
+				}
+				lines = append(lines, shared.Amber.Render("▲ "+w.Name+" "+behind))
+			case w.State != "" && w.State != "streaming":
+				lines = append(lines, shared.Amber.Render("▲ "+w.Name+" "+w.State))
+			case w.BehindBytes != nil && *w.BehindBytes > 1024*1024:
+				lines = append(lines, shared.Amber.Render("▲ "+w.Name+" replay backlog "+shared.BytesHuman(*w.BehindBytes)))
 			}
 		}
 		for _, s := range ctx.Data.Sql.ReplicationSlots {

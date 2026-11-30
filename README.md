@@ -36,10 +36,14 @@ The reference-style dark terminal dashboard has six tabs:
 1. **Overview** — compact instance cards (role, readiness, CPU/memory, replica
    lag, WAL catch-up bar), connection/TPS/cache load, WAL and replica vitals,
    ranked attention, and a single-line backup status.
-2. **Replication** — replica initialization with live physical base copy progress
-   and measured transfer speed, a WAL catch-up progress bar for archive replay,
-   sent/write/flush/replay WAL positions, byte backlog, recent backlog trends,
-   and replication slot retention.
+2. **Replication** — every instance's current activity (writing, streaming,
+   applying backup WAL, joining, or unable to follow the primary), WAL position,
+   and byte backlog; replica initialization with live physical base copy progress
+   and measured transfer speed; remaining WAL and ETA while a replica applies
+   backup files; sent/write/flush/replay WAL positions; recent backlog trends;
+   and replication slot retention. A replica that is Ready but not streaming
+   is listed with its own WAL position. If its history split from the primary,
+   the dashboard says it cannot follow rather than that it is catching up.
 3. **Backups** — running and queued backups, which instance pod ran each backup,
    process-read progress estimates, the last five backups, reported recovery
    point, schedules, and WAL archiver statistics.

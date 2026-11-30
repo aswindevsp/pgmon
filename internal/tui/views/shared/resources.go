@@ -15,8 +15,8 @@ func NodeName(n Node) string {
 }
 
 // InstanceSignal summarizes WAL write activity for the primary and streaming,
-// joining, or broken state for a replica. It is the compact one-line companion
-// used by instance cards and trees.
+// joining, catching up, or diverged state for a replica. It is the compact
+// one-line companion used by instance cards and trees.
 func InstanceSignal(ctx Context, n Node) string {
 	if n.Primary {
 		if ctx.SQLLive && ctx.Data.Sql.WAL != nil {
@@ -24,17 +24,16 @@ func InstanceSignal(ctx Context, n Node) string {
 		}
 		return Muted.Render("WAL unavailable")
 	}
-	if r := ctx.Replication(n.Name); r != nil {
-		state := Green.Render(r.State)
-		if r.State != "streaming" {
-			state = Amber.Render(r.State)
-		}
-		return state + Muted.Render(" "+ReplayLag(r))
-	}
 	for _, join := range monitor.ReplicaJoins(ctx.Data, ctx.SQLLive) {
 		if join.Name == n.Name {
 			return Amber.Render(ReplicaJoinCompact(join))
 		}
+	}
+	for _, w := range monitor.PodWALStatuses(ctx.Data, ctx.SQLLive) {
+		if w.Name != n.Name {
+			continue
+		}
+		return podWALSignal(w)
 	}
 	if p, ok := ctx.Data.ReplayProgress[n.Name]; ok {
 		return Amber.Render(WALReplayCompact(ctx, p))
@@ -43,6 +42,26 @@ func InstanceSignal(ctx Context, n Node) string {
 		return Amber.Render("! No matching WAL sender")
 	}
 	return Muted.Render("? Replication unavailable")
+}
+
+func podWALSignal(w monitor.PodWAL) string {
+	text := PodWALCompact(w)
+	switch w.Activity {
+	case monitor.PodWALStreaming:
+		if w.State != "" && w.State != "streaming" {
+			return Amber.Render(text)
+		}
+		if w.BehindBytes != nil && *w.BehindBytes > 1024*1024 {
+			return Amber.Render(text)
+		}
+		return Green.Render(text)
+	case monitor.PodWALDiverged, monitor.PodWALNoSender:
+		return Red.Render(text)
+	case monitor.PodWALUnknown:
+		return Muted.Render(text)
+	default:
+		return Amber.Render(text)
+	}
 }
 
 // ResourceLines renders the CPU and memory meters for a single instance against

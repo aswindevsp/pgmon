@@ -44,7 +44,14 @@ func podListLines(ctx shared.Context) []string {
 		} else if n.Primary {
 			role = "primary"
 		}
-		lines = append(lines, prefix+n.Name+"  "+shared.PanelTitle.Render(role)+"  "+style.Render(health))
+		wal := ""
+		for _, w := range monitor.PodWALStatuses(ctx.Data, ctx.SQLLive) {
+			if w.Name == n.Name {
+				wal = "  " + shared.PodWALCompact(w)
+				break
+			}
+		}
+		lines = append(lines, prefix+n.Name+"  "+shared.PanelTitle.Render(role)+"  "+style.Render(health)+wal)
 	}
 	return lines
 }
@@ -168,28 +175,48 @@ func replicaFlow(ctx shared.Context, name string) walFlow {
 	if !ctx.SQLLive {
 		return walFlow{style: shared.Muted, dashed: true, label: "unknown", detail: "replication stale"}
 	}
-	if r := ctx.Replication(name); r != nil {
-		f := walFlow{
-			style:  shared.Green,
-			label:  shared.ValueOr(r.State, "unknown"),
-			detail: "lag " + shared.ReplayLag(r),
-		}
-		if r.State != "streaming" {
-			f.style, f.dashed = shared.Amber, true
-			if r.State == "" || r.State == "stopped" {
-				f.broken, f.label, f.detail = true, "BROKEN", shared.ValueOr(r.State, "sender stopped")
-			}
-		} else if r.LagBytes != nil && *r.LagBytes > 1024*1024 {
-			f.style = shared.Amber
-		}
-		return f
-	}
 	for _, join := range monitor.ReplicaJoins(ctx.Data, ctx.SQLLive) {
 		if join.Name == name {
 			return walFlow{style: shared.Amber, dashed: true, label: "joining", detail: shared.ReplicaJoinCompact(join)}
 		}
 	}
+	for _, w := range monitor.PodWALStatuses(ctx.Data, ctx.SQLLive) {
+		if w.Name != name {
+			continue
+		}
+		switch w.Activity {
+		case monitor.PodWALStreaming:
+			f := walFlow{
+				style:  shared.Green,
+				label:  shared.ValueOr(w.State, "streaming"),
+				detail: shared.PodWALBehind(w),
+			}
+			if w.ReplayLag != "" {
+				if lag := shared.ReplayLagFromInterval(w.ReplayLag); lag != "—" {
+					f.detail = "lag " + lag + " · " + f.detail
+				}
+			}
+			if w.State != "streaming" {
+				f.style, f.dashed = shared.Amber, true
+				if w.State == "" || w.State == "stopped" {
+					f.broken, f.label, f.detail = true, "BROKEN", shared.ValueOr(w.State, "sender stopped")
+				}
+			} else if w.BehindBytes != nil && *w.BehindBytes > 1024*1024 {
+				f.style = shared.Amber
+			}
+			return f
+		case monitor.PodWALArchive:
+			return walFlow{style: shared.Amber, dashed: true, label: "catching up", detail: shared.PodWALCompact(w)}
+		case monitor.PodWALDiverged:
+			return walFlow{style: shared.Red, dashed: true, broken: true, label: "DIVERGED", detail: shared.PodWALCompact(w)}
+		case monitor.PodWALNoSender:
+			return walFlow{style: shared.Red, dashed: true, broken: true, label: "BROKEN", detail: "no sender"}
+		}
+	}
 	if p, ok := ctx.Data.ReplayProgress[name]; ok {
+		if p.Timeline > 0 && ctx.Data.Sql.TimelineID > 0 && p.Timeline != ctx.Data.Sql.TimelineID {
+			return walFlow{style: shared.Red, dashed: true, broken: true, label: "DIVERGED", detail: shared.WALReplayCompact(ctx, p)}
+		}
 		return walFlow{style: shared.Amber, dashed: true, label: "catching up", detail: shared.WALReplayCompact(ctx, p)}
 	}
 	return walFlow{style: shared.Red, dashed: true, broken: true, label: "BROKEN", detail: "no sender"}
@@ -470,7 +497,7 @@ func podDetails(ctx shared.Context) []string {
 			if meter := shared.WALReplayMeterLine(ctx, p, 64); meter != "" {
 				lines = append(lines, "  "+meter)
 			}
-			lines = append(lines, shared.Muted.Render("Live position is the instance's control-file recovery position, read read-only; the primary cannot observe this phase."))
+			lines = append(lines, shared.Muted.Render("This replica is not connected to the primary yet, so the position is read from the replica itself."))
 		} else {
 			lines = append(lines, shared.Muted.Render("No current replication measurement for this pod."))
 		}

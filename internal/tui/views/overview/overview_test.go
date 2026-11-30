@@ -203,7 +203,7 @@ func TestOverviewShowsWALCatchupBar(t *testing.T) {
 		},
 	}
 	view := ansi.Strip(Render(ctx, 140))
-	for _, want := range []string{"cnpg-cluster-15", "WAL", "~", "%", "catching up"} {
+	for _, want := range []string{"cnpg-cluster-15", "WAL", "~", "%", "archive recovery"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("overview missing catch-up %q:\n%s", want, view)
 		}

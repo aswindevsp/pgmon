@@ -114,7 +114,7 @@ func ReplayLag(r *monitor.ReplicationStatus) string {
 	if r.ReplayLag == nil || *r.ReplayLag == "" {
 		return "—"
 	}
-	return IntervalShort(*r.ReplayLag)
+	return ReplayLagFromInterval(*r.ReplayLag)
 }
 
 // PodHealth reports a pod's readiness label and display style.

@@ -30,6 +30,33 @@ func replayPod() monitor.WALReplayProgress {
 	}
 }
 
+func TestPodWALCompactAndLine(t *testing.T) {
+	behind := int64(512)
+	lag := "00:00:00.203"
+	streaming := monitor.PodWAL{
+		Name: "orders-db-2", Activity: monitor.PodWALStreaming, State: "streaming",
+		SyncState: "sync", Timeline: 4, ClusterTimeline: 4, LSN: "0/FFE00",
+		BehindBytes: &behind, ReplayLag: lag,
+	}
+	if got, want := PodWALCompact(streaming), "streaming · 203ms · 512.0 B behind"; got != want {
+		t.Fatalf("streaming compact = %q, want %q", got, want)
+	}
+	if line := PodWALLine(streaming); !strings.Contains(line, "REPLICA") || !strings.Contains(line, "512.0 B behind") {
+		t.Fatalf("streaming line = %q", line)
+	}
+	retained := int64(19 << 30)
+	diverged := monitor.PodWAL{
+		Name: "orders-db-3", Activity: monitor.PodWALDiverged, Diverged: true,
+		Timeline: 33, ClusterTimeline: 35, LSN: "1D1F/81000000", SlotRetained: &retained,
+	}
+	if got, want := PodWALCompact(diverged), "timeline 33 vs 35 · diverged"; got != want {
+		t.Fatalf("diverged compact = %q, want %q", got, want)
+	}
+	if line := PodWALLine(diverged); !strings.Contains(line, "cannot follow") || !strings.Contains(line, "19.0 GiB") {
+		t.Fatalf("diverged line = %q", line)
+	}
+}
+
 func TestLSNHex(t *testing.T) {
 	value, ok := monitor.ParseLSNBytes("19CC/5BE0F898")
 	if !ok {
@@ -119,10 +146,10 @@ func TestWALReplaySummaryReportsIdleLive(t *testing.T) {
 	ctx, p := replayContext(), replayPod()
 	p.Live, p.LiveAt = p.Position, time.Now().Add(-6*time.Minute)
 	summary := WALReplaySummary(ctx, p)
-	if !strings.Contains(summary, "no WAL restored for 6m") {
+	if !strings.Contains(summary, "no progress for 6m") {
 		t.Fatalf("summary missing idle clause: %q", summary)
 	}
-	if got := WALReplayCompact(ctx, p); strings.Contains(got, "no WAL restored") {
+	if got := WALReplayCompact(ctx, p); strings.Contains(got, "no progress") {
 		t.Fatalf("compact should stay terse: %q", got)
 	}
 }
@@ -170,7 +197,7 @@ func TestWALReplayCompactAndSummary(t *testing.T) {
 	if got, want := WALReplayCompact(ctx, p), "catching up · ~512.0 KiB to consistency · ETA ≈<1s"; got != want {
 		t.Fatalf("compact = %q, want %q", got, want)
 	}
-	if got, want := WALReplaySummary(ctx, p), "replaying WAL from archive · at 0/00080000 · ~512.0 KiB to consistency · 55.3 MiB/s · ETA ≈<1s · 2 restarts"; got != want {
+	if got, want := WALReplaySummary(ctx, p), "applying WAL from backup · position 0/00080000 · ~512.0 KiB to consistency · 55.3 MiB/s · ETA ≈<1s · restarted 2 times"; got != want {
 		t.Fatalf("summary = %q, want %q", got, want)
 	}
 	p.HasRate = false
@@ -178,7 +205,7 @@ func TestWALReplayCompactAndSummary(t *testing.T) {
 	if got, want := WALReplayCompact(ctx, p), "catching up · ~512.0 KiB to consistency"; got != want {
 		t.Fatalf("compact without rate = %q, want %q", got, want)
 	}
-	if got, want := WALReplaySummary(ctx, p), "replaying WAL from archive · at 0/00080000 · ~512.0 KiB to consistency"; got != want {
+	if got, want := WALReplaySummary(ctx, p), "applying WAL from backup · position 0/00080000 · ~512.0 KiB to consistency"; got != want {
 		t.Fatalf("summary without rate = %q, want %q", got, want)
 	}
 }
@@ -189,10 +216,10 @@ func TestWALReplayOmitsRemainingWhenUnavailable(t *testing.T) {
 	if behind, ok := WALReplayBehind(ctx, p); ok || behind != 0 {
 		t.Fatalf("timeline mismatch produced a remaining estimate: %d, %v", behind, ok)
 	}
-	if got, want := WALReplayCompact(ctx, p), "catching up · replaying WAL from archive · 55.3 MiB/s"; got != want {
+	if got, want := WALReplayCompact(ctx, p), "on timeline 34; the cluster is on 33 · cannot follow"; got != want {
 		t.Fatalf("compact with timeline mismatch = %q, want %q", got, want)
 	}
-	if got, want := WALReplaySummary(ctx, p), "replaying WAL from archive · at 0/00080000 · 55.3 MiB/s · 2 restarts"; got != want {
+	if got, want := WALReplaySummary(ctx, p), "on timeline 34; the cluster is on 33 · cannot apply the primary's WAL · last position 0/00080000 · restarted 2 times"; got != want {
 		t.Fatalf("summary with timeline mismatch = %q, want %q", got, want)
 	}
 	p.Timeline = ctx.Data.Sql.TimelineID
@@ -201,7 +228,7 @@ func TestWALReplayOmitsRemainingWhenUnavailable(t *testing.T) {
 		t.Fatal("missing manifest target should leave the estimate unavailable")
 	}
 	ctx.SQLLive = false
-	if got, want := WALReplaySummary(ctx, p), "replaying WAL from archive · at 0/00080000 · 55.3 MiB/s · 2 restarts"; got != want {
+	if got, want := WALReplaySummary(ctx, p), "applying WAL from backup · position 0/00080000 · 55.3 MiB/s · restarted 2 times"; got != want {
 		t.Fatalf("summary without manifest = %q, want %q", got, want)
 	}
 	p.Target = 1024 << 10
@@ -216,7 +243,7 @@ func TestWALReplayOmitsRemainingWhenUnavailable(t *testing.T) {
 	if got := WALReplayCompact(ctx, p); got != "catching up · ~0.0 B to consistency · 55.3 MiB/s" {
 		t.Fatalf("compact at target should omit ETA: %q", got)
 	}
-	if got := WALReplaySummary(ctx, p); got != "replaying WAL from archive · at 0/00100000 · ~0.0 B to consistency · 55.3 MiB/s · 2 restarts" {
+	if got := WALReplaySummary(ctx, p); got != "applying WAL from backup · position 0/00100000 · ~0.0 B to consistency · 55.3 MiB/s · restarted 2 times" {
 		t.Fatalf("summary at target should omit ETA: %q", got)
 	}
 }

@@ -52,8 +52,17 @@ type ClusterResource struct {
 			Type, Status, Message string
 			LastTransitionTime    time.Time `json:"lastTransitionTime"`
 		} `json:"conditions"`
-		InstancesStatus map[string][]string `json:"instancesStatus"`
+		InstancesStatus        map[string][]string              `json:"instancesStatus"`
+		TimelineID             int                              `json:"timelineID"`
+		InstancesReportedState map[string]InstanceReportedState `json:"instancesReportedState"`
 	} `json:"status"`
+}
+
+// InstanceReportedState is CNPG's per-instance view from the Cluster status.
+type InstanceReportedState struct {
+	IP         string `json:"ip"`
+	IsPrimary  bool   `json:"isPrimary"`
+	TimeLineID int    `json:"timeLineID"`
 }
 
 type PodResource struct {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"pgmon/internal/monitor"
 	"pgmon/internal/tui/views/shared"
 )
@@ -76,6 +77,31 @@ func TestTopologyDoesNotHideUnreadyOrStaleData(t *testing.T) {
 	}
 }
 
+func TestTopologyMarksDivergedReplica(t *testing.T) {
+	ctx := fixture(t, 1)
+	ctx.Data.Sql.Replication = nil
+	ctx.Data.Sql.CurrentWALLSN = "0/100000"
+	ctx.Data.Sql.TimelineID = 35
+	retained := int64(19 << 30)
+	ctx.Data.Sql.ReplicationSlots = []monitor.ReplicationSlotStatus{{
+		SlotName: "_cnpg_postgres_2", Active: false, RetainedBytes: &retained,
+	}}
+	ctx.Data.ReplayProgress = map[string]monitor.WALReplayProgress{
+		"postgres-2": {Pod: "postgres-2", State: "in archive recovery", Timeline: 33, Position: 512 << 10, Live: 512 << 10},
+	}
+	graph := Topology(ctx, 118)
+	if !strings.Contains(graph, "DIVERGED") || !strings.Contains(graph, "timeline 33 vs 35") {
+		t.Fatalf("diverged replica should be labeled:\n%s", graph)
+	}
+	if strings.Contains(graph, "catching up") {
+		t.Fatalf("diverged replica must not look like catch-up:\n%s", graph)
+	}
+	list := Render(ctx, 140)
+	if !strings.Contains(ansi.Strip(list), "timeline 33 vs 35 · diverged") {
+		t.Fatalf("pod list missing divergence:\n%s", list)
+	}
+}
+
 func TestArchiveReplayReplacesBrokenSender(t *testing.T) {
 	ctx := fixture(t, 1)
 	ctx.Data.Sql.Replication = nil
@@ -89,12 +115,12 @@ func TestArchiveReplayReplacesBrokenSender(t *testing.T) {
 		},
 	}
 	graph := Topology(ctx, 118)
-	if !strings.Contains(graph, "catching up") || strings.Contains(graph, "BROKEN") {
+	if !strings.Contains(graph, "archive recovery") || strings.Contains(graph, "BROKEN") {
 		t.Fatalf("archive replay should not look broken:\n%s", graph)
 	}
 	ctx.SelectedPod = "postgres-2"
 	details := Render(ctx, 140)
-	for _, want := range []string{"WAL replay", "replaying WAL from archive", "at 0/00080000", "~512.0 KiB to consistency", "1.0 MiB/s", "ETA ≈<1s", "control-file recovery position"} {
+	for _, want := range []string{"WAL replay", "applying WAL from backup", "position 0/00080000", "~512.0 KiB to consistency", "1.0 MiB/s", "ETA ≈<1s", "not connected to the primary"} {
 		if !strings.Contains(details, want) {
 			t.Errorf("pod details missing %q:\n%s", want, details)
 		}

@@ -16,15 +16,102 @@ func Render(ctx shared.Context, width int) string {
 	flow := replicationFlowLines(ctx, width)
 	trend := replicationTrendLines(ctx)
 	slots := replicationSlotLines(ctx)
-	parts := []string{shared.DashboardPanel("WAL flow", flow, width)}
+	parts := []string{
+		shared.DashboardPanel("Each instance · activity and WAL backlog", instanceWALLines(ctx), width),
+		shared.DashboardPanel("WAL flow", flow, width),
+	}
 	if joins := monitor.ReplicaJoins(ctx.Data, ctx.SQLLive); len(joins) > 0 {
 		parts = append(parts, shared.DashboardPanel("Replica initialization · physical base copy", replicaJoinLines(joins, width), width))
 	}
 	if len(ctx.Data.ReplayProgress) > 0 {
-		parts = append(parts, shared.DashboardPanel("Replica WAL catch-up · archive replay", replayProgressLines(ctx, width), width))
+		parts = append(parts, shared.DashboardPanel(replayPanelTitle(ctx), replayProgressLines(ctx, width), width))
 	}
 	parts = append(parts, shared.DashboardPair("Replay backlog · recent samples", trend, "Replication slots", slots, width))
 	return shared.StackDashboards(parts...)
+}
+
+func instanceWALLines(ctx shared.Context) []string {
+	rows := monitor.PodWALStatuses(ctx.Data, ctx.SQLLive)
+	if len(rows) == 0 {
+		return []string{shared.Muted.Render("No instance pods reported")}
+	}
+	lines := []string{
+		shared.Muted.Render("pod                     role      doing                  timeline        position           backlog"),
+	}
+	for _, w := range rows {
+		doing := w.Activity
+		if w.Activity == monitor.PodWALStreaming && w.SyncState != "" {
+			doing = w.Activity + " " + w.SyncState
+		}
+		line := fmt.Sprintf("%-23s %-9s %-22s %-15s %-16s %s",
+			shared.Truncate(w.Name, 23),
+			roleLabel(w),
+			shared.Truncate(doing, 22),
+			shared.Truncate(timelineLabel(w), 15),
+			shared.Truncate(shared.ValueOr(w.LSN, "—"), 16),
+			backlogLabel(w),
+		)
+		lines = append(lines, colorWALRow(w, line))
+	}
+	lines = append(lines, shared.Muted.Render("Behind is WAL this replica still needs to apply. If it diverged, it cannot; slot size is leftover WAL kept on the primary for it."))
+	return lines
+}
+
+func roleLabel(w monitor.PodWAL) string {
+	if w.Primary {
+		return "PRIMARY"
+	}
+	return "REPLICA"
+}
+
+func timelineLabel(w monitor.PodWAL) string {
+	if w.Timeline > 0 && w.ClusterTimeline > 0 && w.Timeline != w.ClusterTimeline {
+		return fmt.Sprintf("%d vs %d", w.Timeline, w.ClusterTimeline)
+	}
+	if w.Timeline > 0 {
+		return fmt.Sprintf("%d", w.Timeline)
+	}
+	if w.Primary && w.ClusterTimeline > 0 {
+		return fmt.Sprintf("%d", w.ClusterTimeline)
+	}
+	return "—"
+}
+
+func backlogLabel(w monitor.PodWAL) string {
+	if w.Primary {
+		return "current"
+	}
+	if w.Diverged {
+		held := "cannot follow"
+		if w.SlotRetained != nil && *w.SlotRetained >= 0 {
+			held += " · slot " + shared.BytesHuman(*w.SlotRetained)
+		}
+		return held
+	}
+	if w.BehindBytes != nil && *w.BehindBytes >= 0 {
+		label := shared.BytesHuman(*w.BehindBytes) + " behind"
+		if lag := shared.ReplayLagFromInterval(w.ReplayLag); lag != "—" {
+			label += " · " + lag
+		}
+		return label
+	}
+	if w.Joining {
+		return "base copy"
+	}
+	return "unavailable"
+}
+
+func colorWALRow(w monitor.PodWAL, line string) string {
+	switch {
+	case w.Diverged || w.Activity == monitor.PodWALNoSender:
+		return shared.Red.Render(line)
+	case w.Activity == monitor.PodWALStreaming && (w.State == "" || w.State == "streaming") && (w.BehindBytes == nil || *w.BehindBytes <= 1024*1024):
+		return line
+	case w.Primary:
+		return line
+	default:
+		return shared.Amber.Render(line)
+	}
 }
 
 func replicaJoinLines(joins []monitor.ReplicaJoin, width int) []string {
@@ -37,8 +124,35 @@ func replicaJoinLines(joins []monitor.ReplicaJoin, width int) []string {
 			}
 		}
 	}
-	lines = append(lines, shared.Muted.Render("Copy speed is averaged between SQL samples; total bytes are estimated. The replica then starts and catches up on WAL."))
+	lines = append(lines, shared.Muted.Render("This is the first file copy onto a new replica. After it finishes, the replica starts and applies leftover WAL."))
 	return lines
+}
+
+func replayPanelTitle(ctx shared.Context) string {
+	diverged, catching := replayKinds(ctx)
+	switch {
+	case diverged && !catching:
+		return "Replica cannot follow the primary"
+	case catching && !diverged:
+		return "Replica applying WAL from backup"
+	default:
+		return "Replicas not connected to the primary"
+	}
+}
+
+func replayKinds(ctx shared.Context) (diverged, catching bool) {
+	for _, p := range ctx.Data.ReplayProgress {
+		if replayDiverged(ctx, p) {
+			diverged = true
+		} else {
+			catching = true
+		}
+	}
+	return diverged, catching
+}
+
+func replayDiverged(ctx shared.Context, p monitor.WALReplayProgress) bool {
+	return p.Timeline > 0 && ctx.Data.Sql.TimelineID > 0 && p.Timeline != ctx.Data.Sql.TimelineID
 }
 
 func replayProgressLines(ctx shared.Context, width int) []string {
@@ -47,17 +161,26 @@ func replayProgressLines(ctx shared.Context, width int) []string {
 		entries = append(entries, p)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Pod < entries[j].Pod })
-	lines := make([]string, 0, 2*len(entries)+1)
+	lines := make([]string, 0, 2*len(entries)+3)
 	for _, p := range entries {
 		lines = append(lines, shared.Bright.Bold(true).Render(p.Pod)+"  "+shared.WALReplaySummary(ctx, p))
 		if meter := shared.WALReplayMeterLine(ctx, p, width); meter != "" {
 			lines = append(lines, "  "+meter)
 		}
 	}
-	lines = append(lines,
-		shared.Muted.Render("Sampled from the control file every display tick; live cursor: the minimum recovery point."),
-		shared.Muted.Render("The first consistent state requires replaying past the backup end."),
-		shared.Muted.Render("Rate carries across container restarts for up to 20 minutes."))
+	diverged, catching := replayKinds(ctx)
+	if diverged {
+		lines = append(lines,
+			shared.Muted.Render("This replica is on an older history than the primary, so it cannot apply new WAL."),
+			shared.Muted.Render("Waiting or restarting will not reconnect it."),
+		)
+	}
+	if catching {
+		lines = append(lines,
+			shared.Muted.Render("This replica is applying saved WAL until it can connect to the primary."),
+			shared.Muted.Render("Remaining and ETA are from how far that position moved since the last refresh."),
+		)
+	}
 	return lines
 }
 
