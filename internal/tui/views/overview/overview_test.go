@@ -220,7 +220,7 @@ func TestOverviewShowsReplicaCopySpeed(t *testing.T) {
 	ctx.Data.Sql.BaseBackups = []monitor.BaseBackupProgress{{PID: 391, ApplicationName: "orders-db-2-join", Phase: "streaming database files", BackupTotal: 1000, BackupStreamed: 125}}
 	ctx.Data.BaseBackupRates = map[string]float64{"orders-db-2-join": 1024}
 	view := ansi.Strip(Render(ctx, 100))
-	for _, want := range []string{"orders-db-2", "base copy 12.5%", "1.0 KiB/s"} {
+	for _, want := range []string{"orders-db-2", "base copy 12.5%", "1.0 KiB/s", "ETA ≈<1s"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("overview missing %q:\n%s", want, view)
 		}

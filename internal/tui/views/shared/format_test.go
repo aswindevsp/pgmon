@@ -98,6 +98,36 @@ func TestWALReplayETA(t *testing.T) {
 	}
 }
 
+func TestReplicaJoinETA(t *testing.T) {
+	rate := 1024.0
+	join := monitor.ReplicaJoin{Progress: &monitor.BaseBackupProgress{Phase: "streaming database files", BackupTotal: 1000, BackupStreamed: 125}, RateBytesPerSec: &rate}
+	if got, want := ReplicaJoinETA(join), "ETA ≈<1s"; got != want {
+		t.Fatalf("ETA = %q, want %q", got, want)
+	}
+	if got, want := ReplicaJoinETA(monitor.ReplicaJoin{Progress: &monitor.BaseBackupProgress{BackupTotal: 1024 * 1024, BackupStreamed: 24 * 1024}, RateBytesPerSec: &rate}), "ETA ≈16m40s"; got != want {
+		t.Fatalf("ETA = %q, want %q", got, want)
+	}
+	for _, tc := range []struct {
+		name string
+		join monitor.ReplicaJoin
+	}{
+		{"no progress", monitor.ReplicaJoin{}},
+		{"no rate", monitor.ReplicaJoin{Progress: &monitor.BaseBackupProgress{BackupTotal: 1024, BackupStreamed: 512}}},
+		{"no size estimate", monitor.ReplicaJoin{Progress: &monitor.BaseBackupProgress{BackupStreamed: 512}, RateBytesPerSec: &rate}},
+		{"copy complete", monitor.ReplicaJoin{Progress: &monitor.BaseBackupProgress{BackupTotal: 1024, BackupStreamed: 1024}, RateBytesPerSec: &rate}},
+	} {
+		if got := ReplicaJoinETA(tc.join); got != "" {
+			t.Errorf("%s: ETA = %q, want empty", tc.name, got)
+		}
+	}
+	if got, want := ReplicaJoinSummary(join), "streaming database files · 12.5% copied · 1.0 KiB/s · ETA ≈<1s (125.0 B / ~1000.0 B)"; got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+	if got, want := ReplicaJoinCompact(join), "base copy 12.5% · 1.0 KiB/s · ETA ≈<1s"; got != want {
+		t.Fatalf("compact = %q, want %q", got, want)
+	}
+}
+
 func TestDurationETA(t *testing.T) {
 	for input, want := range map[time.Duration]string{
 		42 * time.Second:             "42s",

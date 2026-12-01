@@ -124,7 +124,7 @@ func replicaJoinLines(joins []monitor.ReplicaJoin, width int) []string {
 			}
 		}
 	}
-	lines = append(lines, shared.Muted.Render("This is the first file copy onto a new replica. After it finishes, the replica starts and applies leftover WAL."))
+	lines = append(lines, shared.Muted.Render("This is the first file copy onto a new replica. After it finishes, the replica starts and applies leftover WAL. An ETA needs a second sample of copy speed and the primary's size estimate."))
 	return lines
 }
 

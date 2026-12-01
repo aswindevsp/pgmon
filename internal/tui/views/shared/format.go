@@ -105,6 +105,9 @@ func ReplicaJoinSummary(join monitor.ReplicaJoin) string {
 	if join.RateBytesPerSec != nil {
 		summary += " · " + Rate(*join.RateBytesPerSec)
 	}
+	if eta := ReplicaJoinETA(join); eta != "" {
+		summary += " · " + eta
+	}
 	if p.BackupTotal > 0 {
 		summary += fmt.Sprintf(" (%s / ~%s)", BytesHuman(p.BackupStreamed), BytesHuman(p.BackupTotal))
 	}
@@ -122,6 +125,9 @@ func ReplicaJoinCompact(join monitor.ReplicaJoin) string {
 	}
 	if join.RateBytesPerSec != nil {
 		summary += " · " + Rate(*join.RateBytesPerSec)
+	}
+	if eta := ReplicaJoinETA(join); eta != "" {
+		summary += " · " + eta
 	}
 	return summary
 }
@@ -298,6 +304,24 @@ func WALReplayETA(p monitor.WALReplayProgress, behind int64) string {
 		return ""
 	}
 	seconds := float64(behind) / p.RateBytesPerSec
+	return "ETA ≈" + Duration(time.Duration(seconds*float64(time.Second)))
+}
+
+// ReplicaJoinETA estimates the time left in the physical base copy from
+// the primary's size estimate and the measured copy rate. It stays empty
+// until both are known and bytes remain.
+func ReplicaJoinETA(join monitor.ReplicaJoin) string {
+	if join.Progress == nil || join.Progress.BackupTotal <= 0 {
+		return ""
+	}
+	if join.RateBytesPerSec == nil || *join.RateBytesPerSec <= 0 {
+		return ""
+	}
+	remaining := join.Progress.BackupTotal - join.Progress.BackupStreamed
+	if remaining <= 0 {
+		return ""
+	}
+	seconds := float64(remaining) / *join.RateBytesPerSec
 	return "ETA ≈" + Duration(time.Duration(seconds*float64(time.Second)))
 }
 

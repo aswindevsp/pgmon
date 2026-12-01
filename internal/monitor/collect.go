@@ -221,6 +221,7 @@ func CollectSQL(cfg Config, s *Snapshot) error {
 		return err
 	}
 	CollectOptionalSQL(cfg, primary, &result)
+	result.Replication = DistinctReplicas(result.Replication)
 	s.Sql = result
 	return nil
 }

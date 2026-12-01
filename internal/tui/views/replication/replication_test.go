@@ -218,8 +218,8 @@ func TestReplicationDashboardShowsReplicaBaseCopy(t *testing.T) {
 		BackupTotal: 1000, BackupStreamed: 125,
 	}}
 	ctx.Data.BaseBackupRates = map[string]float64{"orders-db-2-join": 1024}
-	view := ansi.Strip(Render(ctx, 100))
-	for _, want := range []string{"Replica initialization", "orders-db-2", "12.5% copied", "1.0 KiB/s", "125.0 B / ~1000.0 B"} {
+	view := ansi.Strip(Render(ctx, 140))
+	for _, want := range []string{"Replica initialization", "orders-db-2", "12.5% copied", "1.0 KiB/s", "ETA ≈<1s", "125.0 B / ~1000.0 B"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("dashboard missing %q:\n%s", want, view)
 		}
