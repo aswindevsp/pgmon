@@ -50,20 +50,20 @@ func (m model) View() string {
 	}
 	lines := []string{"", header, context, "", m.tabs(width), ""}
 	lines = append(lines, visible...)
-	footer := "1–6 / tab  switch    ↑↓  move    r  refresh    ?  help    q  quit"
+	footer := "1–6 / tab  switch    ↑↓  move    c  cluster    r  refresh    ?  help    q  quit"
 	if width < 75 {
-		footer = "1–6 tabs   ↑↓ move   r refresh   ? help   q quit"
+		footer = "1–6 tabs   ↑↓ move   c cluster   r refresh   ? help   q quit"
 	}
 	if m.focus == 2 && !m.filtering {
-		footer = "↑↓ select    n new backup    d delete resource    x stop unavailable    ? help    q quit"
+		footer = "↑↓ select    n new backup    d delete resource    x stop unavailable    c cluster    ? help    q quit"
 		if width < 75 {
-			footer = "↑↓ select  n new  d delete  ? help"
+			footer = "↑↓ select  n new  d delete  c cluster  ? help"
 		}
 	}
 	if (m.focus == 0 || m.focus == 5) && !m.filtering {
-		footer = "↑↓ select    p switchover    r refresh    ? help    q quit"
+		footer = "↑↓ select    p switchover    c cluster    r refresh    ? help    q quit"
 		if width < 75 {
-			footer = "↑↓ select  p switchover  ? help"
+			footer = "↑↓ select  p switchover  c cluster  ? help"
 		}
 	}
 	if m.confirmOpen() {
@@ -125,6 +125,7 @@ func (m model) bodyLines(width int) []string {
 			"1 Overview   2 Replication   3 Backups   4 Queries   5 Locks   6 Pods",
 			"Tab / Shift+Tab   next / previous tab", "j/k or ↑/↓        move rows; choose an instance on Overview/Pods; choose a backup on Backups",
 			"Enter            query text / selected pod details", "/                filter queries and sessions; Enter applies", "s                sort statements by calls / total execution time",
+			"c                change Kubernetes cluster (kubectl context); type to search",
 			"Overview / Pods  p switchover selected replica · ↑↓ select instance · Esc close prompt",
 			"Backups tab      n new backup · x stop (unavailable) · d delete Backup resource · ↑↓ select backup · Esc close prompt",
 			"Confirm prompt   y / Enter confirms · Esc cancels; other keys are inactive while confirming",

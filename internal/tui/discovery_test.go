@@ -122,10 +122,16 @@ func TestClusterSelectionStartsMonitoringOnlyWhenResolved(t *testing.T) {
 	}
 	result.Clusters = nil
 	updated, cmd = initial.Update(result)
-	if _, ok := updated.(discoveryModel); !ok || cmd != nil || !strings.Contains(updated.View(), "No CNPG clusters") {
-		t.Fatal("empty list was not handled")
+	picker, ok := updated.(contextPickerModel)
+	if !ok || cmd == nil || !strings.Contains(picker.notice, "No CloudNativePG clusters") {
+		t.Fatal("empty list did not offer another Kubernetes cluster")
 	}
-	updated, cmd = initial.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, cmd = picker.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	screen, ok := updated.(discoveryModel)
+	if !ok || cmd != nil || !strings.Contains(screen.View(), "No CNPG clusters") || !strings.Contains(screen.View(), "c change Kubernetes cluster") {
+		t.Fatal("empty list was not handled after leaving the picker")
+	}
+	updated, cmd = screen.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if _, ok := updated.(discoveryModel); !ok || cmd != nil {
 		t.Fatal("Enter during discovery must not open a monitor")
 	}

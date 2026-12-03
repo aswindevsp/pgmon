@@ -218,6 +218,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "q":
 			return m, tea.Quit
+		case "c", "C":
+			picker := contextPickerModel{cfg: m.cfg, previous: m, width: m.width, height: m.height, loading: true}
+			return picker, picker.Init()
 		case "r":
 			var cmd tea.Cmd
 			m, cmd = m.startCollects(true, true)

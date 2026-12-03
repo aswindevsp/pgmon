@@ -15,7 +15,20 @@ By default, pgmon uses your current `kubectl` context and discovers CNPG
 clusters across all namespaces. If there is one cluster, it opens automatically.
 If there are multiple clusters, use ↑/↓ or Tab to select one and Enter to open it.
 The selector includes namespaces so clusters with the same name are distinguishable.
-If discovery fails or finds no clusters, press `r` to retry or `q` to quit.
+If discovery fails, press `r` to retry, `c` to choose another Kubernetes cluster,
+or `q` to quit.
+
+Press `c` on the cluster selector or on any dashboard tab to open a searchable
+list of kubeconfig contexts (`kubectl config get-contexts -o name`). Type to
+filter, use ↑/↓ or Tab to move, Enter to switch, and Esc to go back. The context
+currently in use is marked `(current)`. If discovery succeeds but finds no CNPG
+clusters, the context picker opens automatically with the reason. Esc returns to
+the cluster selector, where `c` reopens the picker and `r` retries discovery.
+
+Choosing a different context clears the command-line `-namespace` and `-cluster`
+filters and rescans all namespaces in the new cluster. The session keeps using
+the chosen context until you switch again, even if you change your current
+kubectl context in another terminal.
 
 Use `-context` to choose another context, `-namespace` to limit discovery, or
 `-cluster` to filter by cluster name. Supplying both a namespace and cluster name
@@ -26,8 +39,7 @@ go run . -namespace my-namespace -cluster my-cluster
 ```
 
 Discovery across namespaces requires cluster list access. If your access is
-limited to a namespace, use `-namespace`. The chosen context is fixed for the
-session, even if you change your current kubectl context in another terminal.
+limited to a namespace, use `-namespace`.
 
 ## Dashboard
 
@@ -69,6 +81,7 @@ shown. Restore checks and WAL continuity are not inferred from successful backup
 | Page Up / Page Down / Space | Scroll |
 | Home / End | Jump to top / bottom |
 | `?` | Toggle help |
+| `c` | Change Kubernetes cluster (kubectl context); type to search on the picker |
 | `r` | Refresh |
 | `q` / Ctrl+C | Quit |
 | Overview / Pods `p` | Switchover: promote the selected replica with `kubectl cnpg promote` |
@@ -143,12 +156,12 @@ shell or SQL input.
 
 Backup actions use `kubectl create -f -` for one `Backup` resource and
 `kubectl delete backups.postgresql.cnpg.io <name>` for removal, always in the
-session's fixed context and selected namespace. They need `create` and `delete`
+session's chosen context and selected namespace. They need `create` and `delete`
 on `backups.postgresql.cnpg.io`; a verified stop mechanism would need its own
 permission, but stop is currently disabled. The app never alters
 `ScheduledBackup` resources.
 
-Switchover uses `kubectl cnpg promote <cluster> <instance>` in the same fixed
+Switchover uses `kubectl cnpg promote <cluster> <instance>` in the same chosen
 context and namespace, as documented by the CloudNativePG kubectl plugin.
 The `cnpg` plugin must be installed and able to update the Cluster. Select a
 ready replica (not the current primary), confirm the current → target pair,

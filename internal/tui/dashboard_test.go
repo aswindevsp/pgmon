@@ -39,7 +39,7 @@ func TestMutationKeysDoNothing(t *testing.T) {
 	for focus := 0; focus < 6; focus++ {
 		m := fixture(t, 1)
 		m.focus = focus
-		for _, key := range []string{"b", "c", "x", "X", "d", "e"} {
+		for _, key := range []string{"b", "x", "X", "d", "e"} {
 			updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
 			if cmd != nil || updated.(model).busy {
 				t.Fatalf("mutation shortcut %s dispatched command", key)

@@ -66,6 +66,11 @@ func Discover(cfg Config, runner ...func(...string) ([]byte, error)) DiscoveryRe
 	args = append(args, "-o", "json")
 	out, err := run(args...)
 	if err != nil {
+		// An exact lookup for a cluster that no longer exists is an empty
+		// successful discovery so the UI can offer another Kubernetes context.
+		if exact && isNotFoundError(err) {
+			return result
+		}
 		result.Err = err
 		return result
 	}
@@ -102,6 +107,14 @@ func Discover(cfg Config, runner ...func(...string) ([]byte, error)) DiscoveryRe
 		return a.Namespace < b.Namespace
 	})
 	return result
+}
+
+func isNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "not found") || strings.Contains(message, "notfound")
 }
 
 func fallback(value, alternate string) string {

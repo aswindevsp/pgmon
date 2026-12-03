@@ -12,12 +12,13 @@ import (
 )
 
 type discoveryModel struct {
-	cfg           monitor.Config
-	clusters      []monitor.ClusterResource
-	cursor        int
-	width, height int
-	loading       bool
-	err           error
+	cfg             monitor.Config
+	clusters        []monitor.ClusterResource
+	cursor          int
+	width, height   int
+	loading         bool
+	err             error
+	contextPrompted bool
 }
 
 func discoverCmd(cfg monitor.Config) tea.Cmd {
@@ -25,6 +26,26 @@ func discoverCmd(cfg monitor.Config) tea.Cmd {
 }
 
 func (m discoveryModel) Init() tea.Cmd { return discoverCmd(m.cfg) }
+
+func (m discoveryModel) openContextPicker(notice string) (tea.Model, tea.Cmd) {
+	picker := contextPickerModel{cfg: m.cfg, previous: m, width: m.width, height: m.height, loading: true, notice: notice}
+	return picker, picker.Init()
+}
+
+// emptyDiscoveryNotice explains why the context picker opened by itself.
+func emptyDiscoveryNotice(cfg monitor.Config) string {
+	context := shared.ValueOr(cfg.Context, "current context")
+	switch {
+	case cfg.Cluster != "" && cfg.Namespace != "":
+		return fmt.Sprintf("Cluster %q was not found in context %q / namespace %q. Choose another Kubernetes cluster.", cfg.Cluster, context, cfg.Namespace)
+	case cfg.Cluster != "":
+		return fmt.Sprintf("Cluster %q was not found in context %q. Choose another Kubernetes cluster.", cfg.Cluster, context)
+	case cfg.Namespace != "":
+		return fmt.Sprintf("No CloudNativePG clusters found in context %q / namespace %q. Choose another Kubernetes cluster.", context, cfg.Namespace)
+	default:
+		return fmt.Sprintf("No CloudNativePG clusters found in context %q. Choose another Kubernetes cluster.", context)
+	}
+}
 
 func (m discoveryModel) openCluster(index int) (tea.Model, tea.Cmd) {
 	c := m.clusters[index]
@@ -39,15 +60,26 @@ func (m discoveryModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 	case monitor.DiscoveryResult:
+		// A discovery started before a context switch can finish after the new
+		// screen exists. Every result for the current request carries its context.
+		if m.cfg.Context != "" && msg.Config.Context != m.cfg.Context {
+			return m, nil
+		}
 		m.cfg, m.clusters, m.err = msg.Config, msg.Clusters, msg.Err
 		m.loading, m.cursor = false, 0
 		if msg.Err == nil && len(msg.Clusters) == 1 {
 			return m.openCluster(0)
 		}
+		if msg.Err == nil && len(msg.Clusters) == 0 && !m.contextPrompted {
+			m.contextPrompted = true
+			return m.openContextPicker(emptyDiscoveryNotice(m.cfg))
+		}
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
+		case "c", "C":
+			return m.openContextPicker("")
 		case "r":
 			if !m.loading {
 				m.loading, m.err = true, nil
@@ -91,7 +123,7 @@ func (m discoveryModel) View() string {
 		scope = m.cfg.Namespace
 	}
 	lines := []string{
-		shared.Cyan.Bold(true).Render("pg") + shared.Bright.Bold(true).Render("watch") + shared.Muted.Render(" / SELECT CLUSTER"),
+		shared.Cyan.Bold(true).Render("pg") + shared.Bright.Bold(true).Render("mon") + shared.Muted.Render(" / SELECT CLUSTER"),
 		shared.Muted.Render(shared.ValueOr(m.cfg.Context, "current kubectl context") + " / " + scope),
 		shared.Muted.Render(strings.Repeat("─", width)),
 	}
@@ -100,7 +132,7 @@ func (m discoveryModel) View() string {
 	case m.loading:
 		body = []string{shared.Cyan.Render("◌ Discovering CloudNativePG clusters…")}
 	case m.err != nil:
-		body = []string{shared.Amber.Render("Unable to discover CNPG clusters."), ansi.Hardwrap(m.err.Error(), width, true), "", "Check kubectl access, then press r to retry."}
+		body = []string{shared.Amber.Render("Unable to discover CNPG clusters."), ansi.Hardwrap(m.err.Error(), width, true), "", "Check kubectl access, then press r to retry or c to change cluster."}
 		if m.cfg.Namespace == "" {
 			body = append(body, "Use -namespace <name> if access is limited to a namespace.")
 		}
@@ -109,7 +141,7 @@ func (m discoveryModel) View() string {
 		if m.cfg.Cluster != "" {
 			body = append(body, "Requested cluster: "+m.cfg.Cluster)
 		}
-		body = append(body, "Check the context or namespace, then press r to retry.")
+		body = append(body, "Press c to choose another Kubernetes cluster, or r to retry.")
 	default:
 		body = []string{shared.Bright.Render(fmt.Sprintf("%d clusters found · choose one to monitor", len(m.clusters))), ""}
 		visibleCount := max(1, (h-9)/3)
@@ -134,7 +166,11 @@ func (m discoveryModel) View() string {
 		body = append(body, "")
 	}
 	lines = append(lines, body...)
-	lines = append(lines, shared.Muted.Render(strings.Repeat("─", width)), shared.Muted.Render("↑↓/tab select · enter open · r retry · q quit"))
+	footer := "↑↓/tab select · enter open · c cluster · r retry · q quit"
+	if !m.loading && (m.err != nil || len(m.clusters) == 0) {
+		footer = "c change Kubernetes cluster · r retry · q quit"
+	}
+	lines = append(lines, shared.Muted.Render(strings.Repeat("─", width)), shared.Muted.Render(footer))
 	for i := range lines {
 		lines[i] = " " + shared.FitLine(lines[i], width)
 	}
